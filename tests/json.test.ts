@@ -1,0 +1,203 @@
+import { describe, expect, it } from 'vitest';
+import {
+	compileSchemdJson,
+	getSchemdJsonSchema,
+	jsonToSchemd,
+	schemdToJson,
+	validateSchemdJson
+} from '../src/index.js';
+
+describe('@schemd/json', () => {
+	it('returns Draft 2020-12 JSON Schema matching the IR contract', () => {
+		const schema = getSchemdJsonSchema();
+		expect(schema.$schema).toBe('https://json-schema.org/draft/2020-12/schema');
+		expect(schema.title).toBe('SchemdDocumentIR');
+	});
+
+	it('lowers and compiles relative, drafted, subcircuit, and rich UML/signal JSON documents', () => {
+		const compiled = compileSchemdJson(
+			{
+				fence: { title: 'Divider', bounds: 'auto', labels: 'both' },
+				subcircuits: [
+					{
+						name: 'pair',
+						params: { top: '10 k\\Omega', bot: null },
+						components: [
+							{ kind: 'resistor', id: 'RT', label: '{{top}}', at: { x: 0, y: 0 }, color: '#amber', options: { orientation: 'down' } },
+							{ kind: 'resistor', id: 'RB', label: '{{bot}}', placement: [{ kind: 'below', ref: 'RT', gap: 60 }], color: '#amber', options: { orientation: 'down' } }
+						],
+						connections: [{ from: 'RT.out', to: 'RB.in', color: '#amber', curve: 'ortho' }],
+						expose: { in: 'RT.in', mid: 'RT.out', out: 'RB.out' }
+					},
+					{
+						name: 'plain',
+						components: [{ kind: 'resistor', id: 'R0', at: { x: 0, y: 0 } }],
+						expose: { a: 'R0.in' }
+					}
+				],
+				components: [
+					{ kind: 'source', id: 'V1', label: '5 V', at: { x: 80, y: 160 }, color: '#blue', options: { type: 'battery' } },
+					{ kind: 'pair', id: 'U1', at: { x: 260, y: 100 }, options: { bot: '22 k\\Omega' } },
+					{ kind: 'plain', id: 'U2', at: { x: 760, y: 100 } },
+					{ kind: 'junction', id: 'J1', placement: [{ kind: 'right-of', ref: 'V1', port: 'positive' }, { kind: 'aligned-y', ref: 'V1', port: 'positive', at: 'node' }] },
+					{ kind: 'resistor', id: 'R9', label: '1 k', options: { type: 'fixed' } },
+					{ kind: 'class', id: 'C1', label: 'A', at: { x: 80, y: 500 }, options: { attributes: 'x: int' } },
+					{ kind: 'class', id: 'C2', label: 'B', at: { x: 380, y: 500 } },
+					{ kind: 'port', id: 'P1', label: 'IN', at: { x: 80, y: 660 }, options: { width: 8 } },
+					{ kind: 'port', id: 'P2', label: 'OUT', at: { x: 320, y: 660 }, options: { width: 8 } }
+				],
+				connections: [
+					{ from: 'V1.positive', to: 'J1.node', color: '#blue', curve: 'ortho', signal: 'electrical', net: 'VIN', markerStart: 'dot', markerEnd: 'arrow', label: 'supply rail' },
+					{ from: 'J1.node', to: 'U1.in', curve: 'ortho', trunk: true },
+					{ from: 'V1.negative', to: 'U1.out', curve: 'ortho' },
+					{ from: 'U1.mid', to: 'R9.in', curve: 'ortho' },
+					{ from: 'C1.right', to: 'C2.left', relation: 'dependency', dashed: false, curve: 'bezier' },
+					{ from: 'C2.right', to: 'U2.a', curve: 'ortho', dashed: true },
+					{ from: 'P1.out', to: 'P2.in', curve: 'ortho', width: 8 }
+				]
+			},
+			{ mode: 'full', idPrefix: 'doc', semanticHooks: ['nodes', 'wires'], limits: { routingAttempts: 12 } }
+		);
+
+		expect(compiled.ok).toBe(true);
+		if (compiled.ok) {
+			expect(compiled.svg).toContain('<svg');
+			expect(compiled.netlist.nodes.length).toBeGreaterThan(5);
+			expect(compiled.diagnostics).toEqual([]);
+			expect(compiled.issues).toEqual([]);
+		}
+
+		// Minimal JSON with valid fixed bounds, subcircuit without expose, no connections, empty option value, and explicit alignment without `at`.
+		const minimal = jsonToSchemd({
+			fence: { bounds: { width: 640, height: 400 } },
+			subcircuits: [{ name: 'solo', components: [{ kind: 'resistor', id: 'S1', at: { x: 0, y: 0 } }] }],
+			components: [
+				{ kind: 'solo', id: 'U0', at: { x: 400, y: 100 } },
+				{ kind: 'qgate', id: 'Q1', label: '', at: { x: 100, y: 100 }, options: { parameter: '' } },
+				{ kind: 'resistor', id: 'R1', placement: [{ kind: 'aligned-x', ref: 'Q1' }, { kind: 'below', ref: 'Q1', gap: 100 }] }
+			]
+		});
+		expect(minimal.ok).toBe(true);
+		if (minimal.ok) {
+			expect(minimal.fence).toEqual({ bounds: { width: 640, height: 400 }, title: 'Schematic' });
+			expect(minimal.source).toContain('parameter=""');
+			expect(minimal.source).toContain('aligned-x with Q1');
+		}
+	});
+
+	it('round-trips schemd DSL through schemdToJson and back', () => {
+		const source = [
+			'resistor:R1 "1 k" at (80, 100) #amber [type=variable orientation=down]',
+			'resistor:R2 at (260, 100) #blue',
+			'class:A "A" at (80, 300) #slate',
+			'class:B "B" at (320, 300) #slate',
+			'port:P1 "P1" at (80, 460) #cyan [width=4]',
+			'port:P2 "P2" at (280, 460) #cyan [width=4]',
+			'',
+			'R1.out -> R2.in #amber [ortho dashed electrical net=N1 marker-start=dot marker-end=arrow label="sig"]',
+			'R2.in -> R1.in #amber [ortho trunk]',
+			'A.right -> B.left #slate [line association]',
+			'P1.out -> P2.in #cyan [line width=4]'
+		].join('\n');
+		const ir = schemdToJson(source, { title: 'RT', labels: 'both' });
+		expect(ir.components[0]?.options).toMatchObject({ type: 'variable', orientation: 'down' });
+		expect(ir.components[1]?.label).toBeUndefined();
+		expect(ir.connections).toHaveLength(4);
+
+		const lowered = jsonToSchemd(ir);
+		expect(lowered.ok).toBe(true);
+		if (lowered.ok) {
+			const recompiled = compileSchemdJson(ir);
+			expect(recompiled.ok).toBe(true);
+		}
+
+		const noConns = schemdToJson('resistor:R1 at (80, 80) #amber');
+		expect(noConns.connections).toBeUndefined();
+	});
+
+	it('returns structured compiler diagnostics when JSON is valid IR but invalid topology/geometry', () => {
+		const badPort = compileSchemdJson({
+			components: [
+				{ kind: 'resistor', id: 'R1', at: { x: 80, y: 80 } },
+				{ kind: 'resistor', id: 'R2', at: { x: 260, y: 80 } }
+			],
+			connections: [{ from: 'R1.nope', to: 'R2.in' }]
+		});
+		expect(badPort.ok).toBe(false);
+		if (!badPort.ok) {
+			expect(badPort.issues).toEqual([]);
+			expect(badPort.diagnostics[0]?.subcode).toBe('invalid-port');
+			expect(badPort.diagnostics[0]?.data.validPorts).toEqual(['in', 'out']);
+		}
+
+		const badIr = compileSchemdJson(123);
+		expect(badIr.ok).toBe(false);
+		if (!badIr.ok) expect(badIr.issues[0]?.path).toBe('');
+	});
+
+	it('reports JSON-pointer issues for every invalid field shape', () => {
+		expect(validateSchemdJson([])).toEqual([{ path: '', message: 'Document must be a JSON object.' }]);
+
+		const issues = validateSchemdJson({
+			extra: 1,
+			fence: 'bad',
+			subcircuits: 'bad',
+			components: [],
+			connections: 'bad'
+		});
+		expect(issues.map((i) => i.path)).toEqual(['/extra', '/fence', '/subcircuits', '/components', '/connections']);
+
+		const fenceIssues = validateSchemdJson({
+			fence: { title: '', bounds: 'nope', labels: 'nope', x: 1 },
+			components: [{ kind: 'ic', id: 'U1' }]
+		});
+		expect(fenceIssues.some((i) => i.path === '/fence/title')).toBe(true);
+		expect(fenceIssues.some((i) => i.path === '/fence/bounds')).toBe(true);
+		expect(fenceIssues.some((i) => i.path === '/fence/labels')).toBe(true);
+		expect(fenceIssues.some((i) => i.path === '/components/0/options')).toBe(true);
+
+		const boundsIssues = validateSchemdJson({
+			fence: { bounds: { width: 1, height: 1.5, z: 0 } },
+			components: [{ kind: 'resistor', id: 'R1', at: { x: 80, y: 80 } }]
+		});
+		expect(boundsIssues.map((i) => i.path)).toContain('/fence/bounds/width');
+		expect(boundsIssues.map((i) => i.path)).toContain('/fence/bounds/height');
+		expect(boundsIssues.map((i) => i.path)).toContain('/fence/bounds/z');
+
+		const subIssues = validateSchemdJson({
+			subcircuits: [
+				'not-obj',
+				{ name: '1bad', params: 'bad', components: [], connections: 'bad', expose: 'bad' },
+				{ name: 'resistor', components: [{ kind: 'resistor', id: 'R1' }] },
+				{ name: 'dup', params: { '1p': '"bad"' }, components: ['bad'], connections: ['bad'], expose: { '1e': 'bad' } },
+				{ name: 'dup', components: [{ kind: 'resistor', id: 'R1' }] }
+			],
+			components: [
+				{ kind: 'dup', id: 'D1', label: 'no', color: '#blue', options: { '1bad': 1 } },
+				{ kind: 'unknown', id: '1bad', label: 'a"b', at: 'bad', placement: [], color: ' ', options: 'bad' },
+				{ kind: 'resistor', id: 'R2', at: { x: Number.NaN, y: Number.POSITIVE_INFINITY }, placement: ['bad', { kind: 'bad', ref: '1bad', port: '1p', gap: -1, at: '1a' }, { kind: 'aligned-x', ref: 'R1', gap: 10, at: '1a' }] },
+				{ kind: 'resistor', id: 'R3', options: { 'BAD_KEY': true, ok: 'has"quote' } },
+				{ kind: 'resistor', id: 'R4', options: { type: 'bogus' } }
+			],
+			connections: [
+				{
+					from: 'bad',
+					to: 'bad',
+					color: '',
+					curve: 'bad',
+					dashed: 'no',
+					signal: 'bad',
+					relation: 'bad',
+					markerStart: 'bad',
+					markerEnd: 'bad',
+					net: '1bad',
+					width: 0,
+					trunk: 'no',
+					label: ''
+				}
+			]
+		});
+		expect(subIssues.length).toBeGreaterThan(25);
+		expect(jsonToSchemd({ components: [] }).ok).toBe(false);
+	});
+});
