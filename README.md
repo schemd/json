@@ -4,6 +4,8 @@ Zero-dependency strict JSON IR ↔ canonical `schemd` DSL bridge built for LLM s
 
 Requires `@schemd/core` (peer dependency, including the `./grammar`, `./diagnostics`, and `./format` subpaths).
 
+Use `@schemd/core` 1.7.0 or later for `fence.standard` (`ieee` or `iec`). With core 1.6.x, omit the field. Validation and compilation report an issue at `/fence/standard` and `schemdToJson` throws before an explicit component override can be lost.
+
 ## Usage
 
 ```ts
@@ -39,7 +41,7 @@ const result = compileSchemdJson({
 Use Node.js 24 or newer and Bun 1.4.5. Run `bun ci`, `bun run check`, `bun run build`,
 `bun run test:coverage` and `node scripts/check-package.mjs` to verify a checkout.
 
-Push a tag matching the manifest (for example, `v0.1.0`) on a commit from `main`
+Push a tag matching the manifest (for example, `v0.1.1`) on a commit from `main`
 with a corresponding changelog section. GitHub Actions tests the installed package
 on Linux, macOS and Windows with Node.js 24 and 26. After verification, `ci.yml`
 publishes the verified tarball via npm trusted publishing and creates a GitHub release.

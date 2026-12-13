@@ -46,11 +46,14 @@ import {
 	formatSchematicColor,
 	formatSchematicNumber
 } from '@schemd/core/format';
-import { buildSchemdJsonSchema, SCHEMATIC_CURVE_KINDS } from '@schemd/core/grammar';
+import { buildSchemdJsonSchema, SCHEMATIC_CURVE_KINDS, SCHEMATIC_LANGUAGE_DESCRIPTOR } from '@schemd/core/grammar';
 import { describeComponentPorts, SCHEMATIC_COMPONENT_SCHEMAS } from '@schemd/core/schema';
 
 /** Drafting standard supported by `fence.standard`. */
 const SCHEMATIC_STANDARDS = ['ieee', 'iec'] as const;
+
+const SUPPORTS_STANDARD = 'standard' in SCHEMATIC_LANGUAGE_DESCRIPTOR.fence.attributes;
+const STANDARD_REQUIRES_CORE = 'fence.standard requires @schemd/core >= 1.7.0.';
 
 /** Drafting standard supported by the JSON IR (`ieee` or `iec`). */
 export type SchemdJsonStandard = (typeof SCHEMATIC_STANDARDS)[number];
@@ -384,7 +387,9 @@ export function validateSchemdJson(input: unknown): readonly SchemdJsonIssue[] {
 			if (input.fence.labels !== undefined && !includes(SCHEMATIC_LABEL_MODES, input.fence.labels)) {
 				issues.push({ path: '/fence/labels', message: `labels must be one of: ${SCHEMATIC_LABEL_MODES.join(', ')}.` });
 			}
-			if (input.fence.standard !== undefined && !includes(SCHEMATIC_STANDARDS, input.fence.standard)) {
+			if (input.fence.standard !== undefined && !SUPPORTS_STANDARD) {
+				issues.push({ path: '/fence/standard', message: STANDARD_REQUIRES_CORE });
+			} else if (input.fence.standard !== undefined && !includes(SCHEMATIC_STANDARDS, input.fence.standard)) {
 				issues.push({ path: '/fence/standard', message: `standard must be one of: ${SCHEMATIC_STANDARDS.join(', ')}.` });
 			}
 		}
@@ -573,6 +578,8 @@ export function schemdToJson(
 	source: string,
 	fence: SchematicFence & { readonly standard?: SchemdJsonStandard } = { bounds: 'auto', title: 'Schematic' }
 ): SchemdJsonDocument {
+	// Older formatters discard explicit IEEE overrides before the IR can preserve them.
+	if (fence.standard !== undefined && !SUPPORTS_STANDARD) throw new TypeError(STANDARD_REQUIRES_CORE);
 	const doc = parseSchematic(source, fence);
 	const components: SchemdJsonComponent[] = doc.components.map((c) => {
 		const opts = parseFormattedOptions(c, fence.standard);

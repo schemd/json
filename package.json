@@ -1,6 +1,6 @@
 {
   "name": "@schemd/json",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Strict JSON IR to schemd DSL bridge for structured LLM outputs and programmatic tooling.",
   "homepage": "https://schemd.johnowolabiidogun.dev",
   "repository": {
