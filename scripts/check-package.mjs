@@ -21,7 +21,7 @@ try {
   const [packed] = JSON.parse(npm(['pack', '--ignore-scripts', '--json', '--pack-destination', scratch], root));
   writeFileSync(join(scratch, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
   npm(['install', '--ignore-scripts', '--no-audit', '--no-fund', '--package-lock=false',
-    join(scratch, packed.filename)], scratch);
+    join(scratch, packed.filename), ...process.argv.slice(2)], scratch);
 
   const specifiers = Object.keys(manifest.exports).map((subpath) =>
     subpath === '.' ? manifest.name : manifest.name + subpath.slice(1));
@@ -33,7 +33,17 @@ try {
   smoke += `const result = entry0.compileSchemdJson({
     components: [{kind: "resistor", id: "R1", color: "#amber", at: {x: 100, y: 100}}]
   });
-  assert.ok(result.ok && result.svg.includes("<svg"));`;
+  assert.ok(result.ok && result.svg.includes("<svg"));
+  const fence = { title: 'Test', standard: 'iec' };
+  const source = 'and:G1 at (100, 100) #blue [standard=ieee]';
+  const schema = entry0.getSchemdJsonSchema();
+  if (schema.properties.fence.properties.standard) {
+    const ir = entry0.schemdToJson(source, fence);
+    assert.equal(ir.components[0].options.standard, 'ieee');
+    assert.equal(entry0.compileSchemdJson(ir).ok, true);
+  } else {
+    assert.throws(() => entry0.schemdToJson(source, fence), /1[.]7[.]0/);
+  }`;
   writeFileSync(join(scratch, 'consumer.mjs'), smoke);
   execFileSync(process.execPath, [join(scratch, 'consumer.mjs')], { cwd: scratch, stdio: 'inherit' });
   execFileSync('bun', [join(scratch, 'consumer.mjs')], { cwd: scratch, stdio: 'inherit' });

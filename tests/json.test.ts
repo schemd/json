@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { parseSchematic } from '@schemd/core';
+import { describe, expect, it, vi } from 'vitest';
 import {
 	compileSchemdJson,
 	getSchemdJsonSchema,
@@ -115,6 +116,43 @@ describe('@schemd/json', () => {
 		expect(noConns.connections).toBeUndefined();
 	});
 
+	it('validates, forwards, and round-trips fence.standard (ieee and iec)', () => {
+		const iecDoc = {
+			fence: { title: 'IEC Gate Sheet', bounds: 'auto' as const, standard: 'iec' as const },
+			components: [
+				{ kind: 'and', id: 'G1', at: { x: 100, y: 100 }, options: { standard: 'ieee' } },
+				{ kind: 'and', id: 'G2', at: { x: 300, y: 100 } },
+				{ kind: 'resistor', id: 'R1', label: '10 k', at: { x: 500, y: 100 } }
+			]
+		};
+		const source = 'and:G1 at (100, 100) #blue [standard=ieee]\nand:G2 at (300, 100) #blue';
+		const schema = getSchemdJsonSchema() as { properties: { fence: { properties: Record<string, unknown> } } };
+		if (!('standard' in schema.properties.fence.properties)) {
+			const issue = { path: '/fence/standard', message: expect.stringContaining('@schemd/core >= 1.7.0') };
+			expect(validateSchemdJson(iecDoc)).toEqual([issue]);
+			expect(jsonToSchemd(iecDoc)).toMatchObject({ ok: false, issues: [issue] });
+			expect(compileSchemdJson(iecDoc)).toMatchObject({ ok: false, issues: [issue] });
+			expect(() => schemdToJson(source, iecDoc.fence)).toThrow(/@schemd\/core >= 1\.7\.0/);
+			return;
+		}
+
+		expect(validateSchemdJson(iecDoc)).toEqual([]);
+		const compiled = compileSchemdJson(iecDoc);
+		expect(compiled).toMatchObject({ ok: true, fence: { standard: 'iec' } });
+		if (compiled.ok) expect(compiled.svg).toContain('width="52" height="20"');
+		for (const declarations of [source, source.replaceAll('and:G', 'resistor:R')]) {
+			const ir = schemdToJson(declarations, iecDoc.fence);
+			expect(ir.components[0]?.options).toEqual({ standard: 'ieee' });
+			expect(ir.components[1]?.options).toBeUndefined();
+			const lowered = jsonToSchemd(ir);
+			expect(lowered.ok).toBe(true);
+			if (lowered.ok) {
+				expect(parseSchematic(lowered.source, lowered.fence).components.map(c => 'standard' in c && c.standard))
+					.toEqual(['ieee', 'iec']);
+			}
+		}
+	});
+
 	it('returns structured compiler diagnostics when JSON is valid IR but invalid topology/geometry', () => {
 		const badPort = compileSchemdJson({
 			components: [
@@ -148,12 +186,13 @@ describe('@schemd/json', () => {
 		expect(issues.map((i) => i.path)).toEqual(['/extra', '/fence', '/subcircuits', '/components', '/connections']);
 
 		const fenceIssues = validateSchemdJson({
-			fence: { title: '', bounds: 'nope', labels: 'nope', x: 1 },
+			fence: { title: '', bounds: 'nope', labels: 'nope', standard: 'ansi', x: 1 },
 			components: [{ kind: 'ic', id: 'U1' }]
 		});
 		expect(fenceIssues.some((i) => i.path === '/fence/title')).toBe(true);
 		expect(fenceIssues.some((i) => i.path === '/fence/bounds')).toBe(true);
 		expect(fenceIssues.some((i) => i.path === '/fence/labels')).toBe(true);
+		expect(fenceIssues.some((i) => i.path === '/fence/standard')).toBe(true);
 		expect(fenceIssues.some((i) => i.path === '/components/0/options')).toBe(true);
 
 		const boundsIssues = validateSchemdJson({
@@ -200,4 +239,28 @@ describe('@schemd/json', () => {
 		expect(subIssues.length).toBeGreaterThan(25);
 		expect(jsonToSchemd({ components: [] }).ok).toBe(false);
 	});
+});
+
+// Exercise both capability paths even when CI installs only one core version.
+it.each([false, true])('checks the sheet standard against the core descriptor (supported = %s)', async (supported) => {
+	vi.resetModules();
+	vi.doMock('@schemd/core/grammar', async (original) => ({
+		...await original<typeof import('@schemd/core/grammar')>(),
+		SCHEMATIC_LANGUAGE_DESCRIPTOR: { fence: { attributes: supported ? { standard: {} } : {} } }
+	}));
+	try {
+		const bridge = await import('../src/index.js');
+		const source = 'and:G1 at (100, 100) #blue';
+		const fence = { title: 'T', standard: 'ieee' } as const;
+		const components = [{ kind: 'and', id: 'G1', at: { x: 100, y: 100 } }];
+		expect(bridge.jsonToSchemd({ fence, components }).ok).toBe(supported);
+		expect(bridge.validateSchemdJson({ fence: { standard: 'ansi' }, components })[0]?.path).toBe('/fence/standard');
+		if (supported) {
+			expect(bridge.schemdToJson(source, fence).fence).toMatchObject(fence);
+		} else {
+			expect(() => bridge.schemdToJson(source, fence)).toThrow(/@schemd\/core/);
+		}
+	} finally {
+		vi.doUnmock('@schemd/core/grammar');
+	}
 });
