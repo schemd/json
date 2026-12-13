@@ -49,6 +49,12 @@ import {
 import { buildSchemdJsonSchema, SCHEMATIC_CURVE_KINDS } from '@schemd/core/grammar';
 import { describeComponentPorts, SCHEMATIC_COMPONENT_SCHEMAS } from '@schemd/core/schema';
 
+/** Drafting standard supported by `fence.standard`. */
+const SCHEMATIC_STANDARDS = ['ieee', 'iec'] as const;
+
+/** Drafting standard supported by the JSON IR (`ieee` or `iec`). */
+export type SchemdJsonStandard = (typeof SCHEMATIC_STANDARDS)[number];
+
 /** Wire routing curve supported by the JSON IR. */
 export type SchemdJsonCurve = (typeof SCHEMATIC_CURVE_KINDS)[number];
 
@@ -57,6 +63,7 @@ export interface SchemdJsonFence {
 	readonly title?: string;
 	readonly bounds?: 'auto' | SchematicBounds;
 	readonly labels?: SchematicLabelMode;
+	readonly standard?: SchemdJsonStandard;
 }
 
 /** One relative placement relation in JSON IR form. */
@@ -130,21 +137,26 @@ export interface JsonToSchemdOptions {
 /** Result of converting JSON IR to `schemd` DSL. */
 export type SchemdJsonConversion =
 	| { readonly ok: false; readonly issues: readonly SchemdJsonIssue[] }
-	| { readonly ok: true; readonly source: string; readonly fence: SchematicFence; readonly issues: readonly [] };
+	| {
+			readonly ok: true;
+			readonly source: string;
+			readonly fence: SchematicFence & { readonly standard?: SchemdJsonStandard };
+			readonly issues: readonly [];
+	  };
 
 /** Result of validating, lowering, compiling, and auditing a JSON IR document. */
 export type SchemdJsonCompilation =
 	| {
 			readonly ok: false;
 			readonly source?: string;
-			readonly fence?: SchematicFence;
+			readonly fence?: SchematicFence & { readonly standard?: SchemdJsonStandard };
 			readonly issues: readonly SchemdJsonIssue[];
 			readonly diagnostics: readonly ClassifiedSchematicDiagnostic[];
 	  }
 	| {
 			readonly ok: true;
 			readonly source: string;
-			readonly fence: SchematicFence;
+			readonly fence: SchematicFence & { readonly standard?: SchemdJsonStandard };
 			readonly svg: string;
 			readonly sheet: SchematicSheet;
 			readonly netlist: SchematicNetlist;
@@ -164,7 +176,7 @@ const NET_RE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 const OPT_KEY_RE = /^[a-z][a-z0-9-]*$/;
 
 const DOC_KEYS = new Set(['fence', 'subcircuits', 'components', 'connections']);
-const FENCE_KEYS = new Set(['title', 'bounds', 'labels']);
+const FENCE_KEYS = new Set(['title', 'bounds', 'labels', 'standard']);
 const BOUNDS_KEYS = new Set(['width', 'height']);
 const SUB_KEYS = new Set(['name', 'params', 'components', 'connections', 'expose']);
 const COMP_KEYS = new Set(['kind', 'id', 'label', 'at', 'placement', 'color', 'options']);
@@ -372,6 +384,9 @@ export function validateSchemdJson(input: unknown): readonly SchemdJsonIssue[] {
 			if (input.fence.labels !== undefined && !includes(SCHEMATIC_LABEL_MODES, input.fence.labels)) {
 				issues.push({ path: '/fence/labels', message: `labels must be one of: ${SCHEMATIC_LABEL_MODES.join(', ')}.` });
 			}
+			if (input.fence.standard !== undefined && !includes(SCHEMATIC_STANDARDS, input.fence.standard)) {
+				issues.push({ path: '/fence/standard', message: `standard must be one of: ${SCHEMATIC_STANDARDS.join(', ')}.` });
+			}
 		}
 	}
 
@@ -524,16 +539,25 @@ export function jsonToSchemd(input: unknown, options: JsonToSchemdOptions = {}):
 		blocks.push(doc.connections.map((cn) => emitConnection(cn, defaultColor)).join('\n'));
 	}
 
-	const fence: SchematicFence = {
+	const fence: SchematicFence & { readonly standard?: SchemdJsonStandard } = {
 		bounds: doc.fence?.bounds ?? 'auto',
 		title: doc.fence?.title ?? defaultTitle,
-		...(doc.fence?.labels === undefined ? {} : { labels: doc.fence.labels })
+		...(doc.fence?.labels === undefined ? {} : { labels: doc.fence.labels }),
+		...(doc.fence?.standard === undefined ? {} : { standard: doc.fence.standard })
 	};
 	return { ok: true, source: `${blocks.join('\n\n')}\n`, fence, issues: [] };
 }
 
-const parseFormattedOptions = (component: SchematicComponent): Record<string, string> | undefined => {
-	const line = formatComponentDeclaration(component);
+const formatComponent: (
+	component: SchematicComponent,
+	options?: { readonly standard?: SchemdJsonStandard }
+) => string = formatComponentDeclaration;
+
+const parseFormattedOptions = (
+	component: SchematicComponent,
+	standard?: SchemdJsonStandard
+): Record<string, string> | undefined => {
+	const line = formatComponent(component, standard === undefined ? undefined : { standard });
 	const open = line.lastIndexOf(' [');
 	if (open < 0 || !line.endsWith(']')) return undefined;
 	const raw = line.slice(open + 2, -1);
@@ -547,11 +571,11 @@ const parseFormattedOptions = (component: SchematicComponent): Record<string, st
 /** Parse a `schemd` DSL document into its flattened canonical JSON IR. */
 export function schemdToJson(
 	source: string,
-	fence: SchematicFence = { bounds: 'auto', title: 'Schematic' }
+	fence: SchematicFence & { readonly standard?: SchemdJsonStandard } = { bounds: 'auto', title: 'Schematic' }
 ): SchemdJsonDocument {
 	const doc = parseSchematic(source, fence);
 	const components: SchemdJsonComponent[] = doc.components.map((c) => {
-		const opts = parseFormattedOptions(c);
+		const opts = parseFormattedOptions(c, fence.standard);
 		return {
 			kind: c.kind,
 			id: c.id,
@@ -580,7 +604,8 @@ export function schemdToJson(
 		fence: {
 			title: fence.title,
 			bounds: fence.bounds ?? 'auto',
-			...(fence.labels === undefined ? {} : { labels: fence.labels })
+			...(fence.labels === undefined ? {} : { labels: fence.labels }),
+			...(fence.standard === undefined ? {} : { standard: fence.standard })
 		},
 		components,
 		...(connections.length === 0 ? {} : { connections })
@@ -594,7 +619,7 @@ export function compileSchemdJson(
 ): SchemdJsonCompilation {
 	const lowered = jsonToSchemd(input, options);
 	if (!lowered.ok) return { ok: false, issues: lowered.issues, diagnostics: [] };
-	const fence: SchematicFence = {
+	const fence: SchematicFence & { readonly standard?: SchemdJsonStandard } = {
 		...lowered.fence,
 		...(options.limits === undefined ? {} : { limits: options.limits })
 	};

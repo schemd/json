@@ -115,6 +115,58 @@ describe('@schemd/json', () => {
 		expect(noConns.connections).toBeUndefined();
 	});
 
+	it('validates, forwards, and round-trips fence.standard (ieee and iec)', () => {
+		const iecDoc = {
+			fence: { title: 'IEC Gate Sheet', bounds: 'auto' as const, standard: 'iec' as const },
+			components: [
+				{ kind: 'and', id: 'G1', at: { x: 100, y: 100 }, options: { standard: 'ieee' } },
+				{ kind: 'and', id: 'G2', at: { x: 300, y: 100 } },
+				{ kind: 'resistor', id: 'R1', label: '10 k', at: { x: 500, y: 100 } }
+			]
+		};
+		expect(validateSchemdJson(iecDoc)).toEqual([]);
+
+		const lowered = jsonToSchemd(iecDoc);
+		expect(lowered.ok).toBe(true);
+		if (lowered.ok) {
+			expect(lowered.fence.standard).toBe('iec');
+		}
+
+		const compiled = compileSchemdJson(iecDoc);
+		expect(compiled.ok).toBe(true);
+		if (compiled.ok) {
+			expect(compiled.fence.standard).toBe('iec');
+			expect(compiled.svg).toContain('<svg');
+		}
+
+		const roundTrip = schemdToJson(
+			'and:G1 at (100, 100) #blue [standard=ieee]\nand:G2 at (300, 100) #blue\nresistor:R1 "10 k" at (500, 100) #amber',
+			{ title: 'IEC Gate Sheet', standard: 'iec' }
+		);
+		expect(roundTrip.fence?.standard).toBe('iec');
+		expect(validateSchemdJson(roundTrip)).toEqual([]);
+
+		// On @schemd/core >= 1.7.0, the JSON Schema advertises fence.standard and formatComponentDeclaration
+		// preserves explicit standard=ieee overrides under an IEC sheet while omitting redundant standard=iec.
+		const schema = getSchemdJsonSchema() as {
+			properties?: { fence?: { properties?: Record<string, unknown> } };
+		};
+		if (schema.properties?.fence?.properties && 'standard' in schema.properties.fence.properties) {
+			expect(roundTrip.components[0]?.options).toEqual({ standard: 'ieee' });
+			expect(roundTrip.components[1]?.options).toBeUndefined();
+			const resistorOverride = schemdToJson(
+				'resistor:R1 at (100, 100) #amber [standard=ieee]\nresistor:R2 at (260, 100) #amber',
+				{ title: 'IEC Resistors', standard: 'iec' }
+			);
+			expect(resistorOverride.components[0]?.options).toEqual({ standard: 'ieee' });
+			expect(resistorOverride.components[1]?.options).toBeUndefined();
+			if (compiled.ok) {
+				// IEC resistor renders as a 52x20 rectangle, not a zigzag polyline.
+				expect(compiled.svg).toContain('width="52" height="20"');
+			}
+		}
+	});
+
 	it('returns structured compiler diagnostics when JSON is valid IR but invalid topology/geometry', () => {
 		const badPort = compileSchemdJson({
 			components: [
@@ -148,12 +200,13 @@ describe('@schemd/json', () => {
 		expect(issues.map((i) => i.path)).toEqual(['/extra', '/fence', '/subcircuits', '/components', '/connections']);
 
 		const fenceIssues = validateSchemdJson({
-			fence: { title: '', bounds: 'nope', labels: 'nope', x: 1 },
+			fence: { title: '', bounds: 'nope', labels: 'nope', standard: 'ansi', x: 1 },
 			components: [{ kind: 'ic', id: 'U1' }]
 		});
 		expect(fenceIssues.some((i) => i.path === '/fence/title')).toBe(true);
 		expect(fenceIssues.some((i) => i.path === '/fence/bounds')).toBe(true);
 		expect(fenceIssues.some((i) => i.path === '/fence/labels')).toBe(true);
+		expect(fenceIssues.some((i) => i.path === '/fence/standard')).toBe(true);
 		expect(fenceIssues.some((i) => i.path === '/components/0/options')).toBe(true);
 
 		const boundsIssues = validateSchemdJson({
