@@ -2,6 +2,8 @@
 
 Zero-dependency strict JSON IR ↔ canonical `schemd` DSL bridge built for LLM structured outputs, tool calling, and programmatic circuit generators.
 
+[JSON schema and conversion examples](https://schemd.johnowolabiidogun.dev/packages/json) · [Machine interfaces](https://schemd.johnowolabiidogun.dev/docs/latest/machine-interfaces) · [Circuit playground](https://schemd.johnowolabiidogun.dev/playground)
+
 Requires `@schemd/core` (peer dependency, including the `./grammar`, `./diagnostics`, and `./format` subpaths).
 
 Use `@schemd/core` 1.7.0 or later for `fence.standard` (`ieee` or `iec`). With core 1.6.x, omit the field. Validation and compilation report an issue at `/fence/standard` and `schemdToJson` throws before an explicit component override can be lost.
