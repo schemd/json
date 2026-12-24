@@ -1,8 +1,8 @@
 {
   "name": "@schemd/json",
   "version": "0.1.1",
-  "description": "Strict JSON IR to schemd DSL bridge for structured LLM outputs and programmatic tooling.",
-  "homepage": "https://schemd.johnowolabiidogun.dev",
+  "description": "Validate circuit diagrams with JSON Schema and convert between JSON and schemd source for structured outputs.",
+  "homepage": "https://schemd.johnowolabiidogun.dev/packages/json",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/schemd/json.git"
@@ -49,7 +49,7 @@
     "json",
     "json-schema",
     "structured-outputs",
-    "ai",
+    "circuit-diagram",
     "schematic",
     "svg"
   ],
