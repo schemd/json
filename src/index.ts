@@ -15,6 +15,7 @@ import {
 	MAX_SCHEMATIC_BOUND,
 	MIN_SCHEMATIC_BOUND,
 	parseSchematic,
+	parseSchematicColor,
 	SCHEMATIC_LABEL_MODES,
 	SCHEMATIC_PLACEMENT_KINDS,
 	SCHEMATIC_SIGNAL_KINDS,
@@ -177,6 +178,13 @@ const PORT_RE = /^[A-Za-z][A-Za-z0-9_+-]*$/;
 const ENDPOINT_RE = /^[A-Za-z][A-Za-z0-9_-]*\.[A-Za-z][A-Za-z0-9_+-]*$/;
 const NET_RE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 const OPT_KEY_RE = /^[a-z][a-z0-9-]*$/;
+/** Every ECMAScript line terminator. Core ends a declaration at `\r` as well as `\n`. */
+const LINE_END_RE = /[\n\r\u2028\u2029]/;
+const PLACEHOLDER_RE = /\{\{[A-Za-z][A-Za-z0-9_-]*\}\}/g;
+/** Shape of a color whose placeholders have been replaced by `x`. */
+const COLOR_TEMPLATE_RE = /^(?:#?[A-Za-z0-9-]+|(?:rgb|hsl)a?\([^()[\]"]*\))$/i;
+const COLOR_MESSAGE = 'must be one color: #name, a hex color, rgb(...) or hsl(...).';
+const TITLE_MESSAGE = 'must be a non-empty single-line string up to 256 characters.';
 
 const DOC_KEYS = new Set(['fence', 'subcircuits', 'components', 'connections']);
 const FENCE_KEYS = new Set(['title', 'bounds', 'labels', 'standard']);
@@ -190,6 +198,25 @@ const CONN_KEYS = new Set(['from', 'to', 'color', 'curve', 'dashed', 'signal', '
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isFiniteNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const includes = <T extends string>(list: readonly T[], value: unknown): value is T => typeof value === 'string' && list.includes(value as T);
+const isLine = (v: unknown): v is string => typeof v === 'string' && !LINE_END_RE.test(v);
+const isQuotable = (v: unknown): v is string => isLine(v) && !v.includes('"');
+const isTitle = (v: unknown): v is string => isLine(v) && v.trim() !== '' && v.length <= 256;
+
+/**
+ * Check for exactly one color by core's own rules. Only a subcircuit body may hold
+ * `{{param}}` placeholders. Core checks those colors again once it has expanded them.
+ */
+function isColor(value: unknown, inSubcircuit: boolean): value is string {
+	if (!isLine(value)) return false;
+	const template = value.replace(PLACEHOLDER_RE, 'x');
+	if (inSubcircuit && template !== value) return COLOR_TEMPLATE_RE.test(template.trim());
+	try {
+		parseSchematicColor(value);
+		return true;
+	} catch {
+		return false;
+	}
+}
 
 function rejectUnknownKeys(obj: Record<string, unknown>, allowed: ReadonlySet<string>, base: string, issues: SchemdJsonIssue[]): void {
 	for (const key of Object.keys(obj)) {
@@ -223,7 +250,7 @@ function validateRelation(raw: unknown, path: string, issues: SchemdJsonIssue[])
 	}
 }
 
-function validateComponent(raw: unknown, path: string, subcircuitNames: ReadonlySet<string>, issues: SchemdJsonIssue[]): void {
+function validateComponent(raw: unknown, path: string, subcircuitNames: ReadonlySet<string>, inSubcircuit: boolean, issues: SchemdJsonIssue[]): void {
 	if (!isRecord(raw)) {
 		issues.push({ path, message: 'Component must be an object.' });
 		return;
@@ -238,7 +265,7 @@ function validateComponent(raw: unknown, path: string, subcircuitNames: Readonly
 		issues.push({ path: `${path}/id`, message: 'id must match ^[A-Za-z][A-Za-z0-9_-]*$.' });
 	}
 	if (raw.label !== undefined) {
-		if (typeof raw.label !== 'string' || raw.label.includes('"') || raw.label.includes('\n')) {
+		if (!isQuotable(raw.label)) {
 			issues.push({ path: `${path}/label`, message: 'label must be a single-line string without double quotes.' });
 		} else if (isSub) {
 			issues.push({ path: `${path}/label`, message: 'Subcircuit instances cannot declare a label.' });
@@ -265,8 +292,8 @@ function validateComponent(raw: unknown, path: string, subcircuitNames: Readonly
 		}
 	}
 	if (raw.color !== undefined) {
-		if (typeof raw.color !== 'string' || raw.color.trim() === '' || raw.color.includes('\n')) {
-			issues.push({ path: `${path}/color`, message: 'color must be a non-empty single-line string.' });
+		if (!isColor(raw.color, inSubcircuit)) {
+			issues.push({ path: `${path}/color`, message: `color ${COLOR_MESSAGE}` });
 		} else if (isSub) {
 			issues.push({ path: `${path}/color`, message: 'Subcircuit instances cannot declare a color.' });
 		}
@@ -290,8 +317,8 @@ function validateComponent(raw: unknown, path: string, subcircuitNames: Readonly
 					optsOk = false;
 				} else {
 					const str = String(v);
-					if (str.includes('"') || str.includes('\n')) {
-						issues.push({ path: `${path}/options/${k}`, message: 'Option value cannot contain quotes or newlines.' });
+					if (!isQuotable(str)) {
+						issues.push({ path: `${path}/options/${k}`, message: 'Option value cannot contain quotes or line breaks.' });
 						optsOk = false;
 					} else {
 						stringOpts[k] = str;
@@ -311,7 +338,7 @@ function validateComponent(raw: unknown, path: string, subcircuitNames: Readonly
 	}
 }
 
-function validateConnection(raw: unknown, path: string, issues: SchemdJsonIssue[]): void {
+function validateConnection(raw: unknown, path: string, inSubcircuit: boolean, issues: SchemdJsonIssue[]): void {
 	if (!isRecord(raw)) {
 		issues.push({ path, message: 'Connection must be an object.' });
 		return;
@@ -323,8 +350,8 @@ function validateConnection(raw: unknown, path: string, issues: SchemdJsonIssue[
 	if (typeof raw.to !== 'string' || !ENDPOINT_RE.test(raw.to)) {
 		issues.push({ path: `${path}/to`, message: 'to must be of the form ID.port.' });
 	}
-	if (raw.color !== undefined && (typeof raw.color !== 'string' || raw.color.trim() === '' || raw.color.includes('\n'))) {
-		issues.push({ path: `${path}/color`, message: 'color must be a non-empty single-line string.' });
+	if (raw.color !== undefined && !isColor(raw.color, inSubcircuit)) {
+		issues.push({ path: `${path}/color`, message: `color ${COLOR_MESSAGE}` });
 	}
 	if (raw.curve !== undefined && !includes(SCHEMATIC_CURVE_KINDS, raw.curve)) {
 		issues.push({ path: `${path}/curve`, message: `curve must be one of: ${SCHEMATIC_CURVE_KINDS.join(', ')}.` });
@@ -353,7 +380,7 @@ function validateConnection(raw: unknown, path: string, issues: SchemdJsonIssue[
 	if (raw.trunk !== undefined && typeof raw.trunk !== 'boolean') {
 		issues.push({ path: `${path}/trunk`, message: 'trunk must be a boolean.' });
 	}
-	if (raw.label !== undefined && (typeof raw.label !== 'string' || raw.label.length < 1 || raw.label.length > 256 || raw.label.includes('"') || raw.label.includes('\n'))) {
+	if (raw.label !== undefined && (!isQuotable(raw.label) || raw.label.length < 1 || raw.label.length > 256)) {
 		issues.push({ path: `${path}/label`, message: 'label must be a 1..256 char single-line string without quotes.' });
 	}
 }
@@ -368,8 +395,8 @@ export function validateSchemdJson(input: unknown): readonly SchemdJsonIssue[] {
 		if (!isRecord(input.fence)) issues.push({ path: '/fence', message: 'fence must be an object.' });
 		else {
 			rejectUnknownKeys(input.fence, FENCE_KEYS, '/fence', issues);
-			if (input.fence.title !== undefined && (typeof input.fence.title !== 'string' || input.fence.title.trim() === '' || input.fence.title.length > 256)) {
-				issues.push({ path: '/fence/title', message: 'title must be a non-empty string up to 256 characters.' });
+			if (input.fence.title !== undefined && !isTitle(input.fence.title)) {
+				issues.push({ path: '/fence/title', message: `title ${TITLE_MESSAGE}` });
 			}
 			if (input.fence.bounds !== undefined && input.fence.bounds !== 'auto') {
 				if (!isRecord(input.fence.bounds)) {
@@ -427,7 +454,7 @@ export function validateSchemdJson(input: unknown): readonly SchemdJsonIssue[] {
 					else {
 						for (const [k, v] of Object.entries(sub.params)) {
 							if (!IDENT_RE.test(k)) issues.push({ path: `${p}/params/${k}`, message: `Invalid parameter name "${k}".` });
-							if (v !== null && (typeof v !== 'string' || v.includes('"') || v.includes('\n'))) {
+							if (v !== null && !isQuotable(v)) {
 								issues.push({ path: `${p}/params/${k}`, message: 'Parameter default must be a single-line string without quotes, or null.' });
 							}
 						}
@@ -436,11 +463,11 @@ export function validateSchemdJson(input: unknown): readonly SchemdJsonIssue[] {
 				if (!Array.isArray(sub.components) || sub.components.length === 0) {
 					issues.push({ path: `${p}/components`, message: 'Subcircuit must declare at least one component.' });
 				} else {
-					for (let j = 0; j < sub.components.length; j += 1) validateComponent(sub.components[j], `${p}/components/${j}`, subcircuitNames, issues);
+					for (let j = 0; j < sub.components.length; j += 1) validateComponent(sub.components[j], `${p}/components/${j}`, subcircuitNames, true, issues);
 				}
 				if (sub.connections !== undefined) {
 					if (!Array.isArray(sub.connections)) issues.push({ path: `${p}/connections`, message: 'connections must be an array.' });
-					else for (let j = 0; j < sub.connections.length; j += 1) validateConnection(sub.connections[j], `${p}/connections/${j}`, issues);
+					else for (let j = 0; j < sub.connections.length; j += 1) validateConnection(sub.connections[j], `${p}/connections/${j}`, true, issues);
 				}
 				if (sub.expose !== undefined) {
 					if (!isRecord(sub.expose)) issues.push({ path: `${p}/expose`, message: 'expose must be an object.' });
@@ -458,18 +485,18 @@ export function validateSchemdJson(input: unknown): readonly SchemdJsonIssue[] {
 	if (!Array.isArray(input.components) || input.components.length === 0) {
 		issues.push({ path: '/components', message: 'components must be a non-empty array.' });
 	} else {
-		for (let i = 0; i < input.components.length; i += 1) validateComponent(input.components[i], `/components/${i}`, subcircuitNames, issues);
+		for (let i = 0; i < input.components.length; i += 1) validateComponent(input.components[i], `/components/${i}`, subcircuitNames, false, issues);
 	}
 	if (input.connections !== undefined) {
 		if (!Array.isArray(input.connections)) issues.push({ path: '/connections', message: 'connections must be an array.' });
-		else for (let i = 0; i < input.connections.length; i += 1) validateConnection(input.connections[i], `/connections/${i}`, issues);
+		else for (let i = 0; i < input.connections.length; i += 1) validateConnection(input.connections[i], `/connections/${i}`, false, issues);
 	}
 	return issues;
 }
 
 const fmtVal = (v: string | number): string => {
 	const s = String(v);
-	return s === '' || /\s/.test(s) ? `"${s}"` : s;
+	return s === '' || /[\s[\]]/.test(s) ? `"${s}"` : s;
 };
 
 const emitRelation = (rel: SchemdJsonRelation): string => {
@@ -517,11 +544,14 @@ const emitConnection = (cn: SchemdJsonConnection, defaultColor: string): string 
 
 /** Validate and lower a JSON IR document into canonical `schemd` DSL and fence metadata. */
 export function jsonToSchemd(input: unknown, options: JsonToSchemdOptions = {}): SchemdJsonConversion {
-	const issues = validateSchemdJson(input);
-	if (issues.length > 0) return { ok: false, issues };
-	const doc = input as SchemdJsonDocument;
 	const defaultColor = options.defaultColor ?? '#slate';
 	const defaultTitle = options.defaultTitle ?? 'Schematic';
+	const issues = [...validateSchemdJson(input)];
+	// Options sit outside the document, so their issues carry the document's own pointer.
+	if (!isColor(defaultColor, false)) issues.push({ path: '', message: `defaultColor ${COLOR_MESSAGE}` });
+	if (!isTitle(defaultTitle)) issues.push({ path: '', message: `defaultTitle ${TITLE_MESSAGE}` });
+	if (issues.length > 0) return { ok: false, issues };
+	const doc = input as SchemdJsonDocument;
 	const subNames = new Set((doc.subcircuits ?? []).map((s) => s.name));
 	const blocks: string[] = [];
 

@@ -241,6 +241,93 @@ describe('@schemd/json', () => {
 	});
 });
 
+describe('text that could change the lowered source', () => {
+	const at = { x: 100, y: 100 };
+	const resistor = { kind: 'resistor', id: 'R1', at };
+	const withColor = (color: string) => ({ components: [{ ...resistor, color }] });
+	const cell = (color: string) => ({
+		subcircuits: [{
+			name: 'cell',
+			params: { tone: 'amber', red: '255' },
+			components: [{ ...resistor, color }, { kind: 'resistor', id: 'R2', at: { x: 300, y: 100 } }],
+			connections: [{ from: 'R1.out', to: 'R2.in', color }]
+		}],
+		components: [{ kind: 'cell', id: 'U1', at }]
+	});
+
+	it('does not let a carriage return in a color add a component', () => {
+		const color = '#blue\rground:G9 at (400,400) #red';
+		expect(compileSchemdJson(withColor(color))).toMatchObject({ ok: false, issues: [{ path: '/components/0/color' }] });
+		expect(compileSchemdJson({ components: [resistor] }, { defaultColor: color }))
+			.toMatchObject({ ok: false, issues: [{ path: '', message: expect.stringContaining('defaultColor') }] });
+	});
+
+	it('does not let a color carry options', () => {
+		expect(compileSchemdJson(withColor('#blue [orientation=down]')))
+			.toMatchObject({ ok: false, issues: [{ path: '/components/0/color' }] });
+	});
+
+	it('quotes bracket characters in option and connection label values', () => {
+		const doc = {
+			components: [resistor, { kind: 'resistor', id: 'R2', at: { x: 300, y: 100 } }],
+			connections: [{ from: 'R1.out', to: 'R2.in', label: 'V[out]' }]
+		};
+		const compiled = compileSchemdJson(doc);
+		expect(compiled.ok).toBe(true);
+		if (compiled.ok) expect(compiled.source).toContain('[label="V[out]"]');
+	});
+
+	it.each([['\\n', '\n'], ['\\r', '\r'], ['\\r\\n', '\r\n'], ['U+2028', '\u2028'], ['U+2029', '\u2029']])('rejects %s in every text field', (_name, end) => {
+		// The terminator goes last as well as inside: core trims colors before reading them.
+		for (const text of [`a${end}b`, `a${end}`]) {
+			const connection = { from: 'R1.in', to: 'R1.out', color: text, label: text };
+			const issues = validateSchemdJson({
+				fence: { title: text },
+				subcircuits: [{ name: 'cell', params: { p: text }, components: [{ ...resistor, label: text, color: text }], connections: [connection] }],
+				components: [
+					{ ...resistor, label: text, color: text, options: { type: text } },
+					{ kind: 'cell', id: 'U1', at, options: { p: text } }
+				],
+				connections: [connection]
+			});
+			expect(issues.map((issue) => issue.path)).toEqual([
+				'/fence/title',
+				'/subcircuits/0/params/p',
+				'/subcircuits/0/components/0/label',
+				'/subcircuits/0/components/0/color',
+				'/subcircuits/0/connections/0/color',
+				'/subcircuits/0/connections/0/label',
+				'/components/0/label',
+				'/components/0/color',
+				'/components/0/options/type',
+				'/components/1/options/p',
+				'/connections/0/color',
+				'/connections/0/label'
+			]);
+			expect(jsonToSchemd({ components: [resistor] }, { defaultColor: text, defaultTitle: text }))
+				.toMatchObject({ ok: false, issues: [{ path: '' }, { path: '' }] });
+		}
+	});
+
+	it.each(['#blue', 'blue', '#f80', '#ff8800cc', 'rgb(255, 136, 0)', 'hsl(30deg 100% 50% / 0.5)', '#brand-2'])('accepts the color %s', (color) => {
+		expect(compileSchemdJson(withColor(color)).ok).toBe(true);
+	});
+
+	it.each(['', ' ', '#', '#blue #red', '#ff', '#ff88001', 'rgb(1 2)', 'rgb(300 0 0)', 'url(#x)', '#blue // note', '#{{tone}}'])('rejects the color "%s"', (color) => {
+		expect(validateSchemdJson(withColor(color)).map((issue) => issue.path)).toEqual(['/components/0/color']);
+	});
+
+	it('keeps parameters usable in subcircuit colors without letting the text around them escape', () => {
+		for (const color of ['#blue', '{{tone}}', '#{{tone}}', 'rgb({{red}} 0 0)']) {
+			expect(compileSchemdJson(cell(color)).ok).toBe(true);
+		}
+		for (const color of ['#{{tone}} [orientation=down]', '#{{tone}} #red', 'rgb({{red}} 0 0) [dashed]', '#{{1}}']) {
+			expect(validateSchemdJson(cell(color)).map((issue) => issue.path))
+				.toEqual(['/subcircuits/0/components/0/color', '/subcircuits/0/connections/0/color']);
+		}
+	});
+});
+
 // Exercise both capability paths even when CI installs only one core version.
 it.each([false, true])('checks the sheet standard against the core descriptor (supported = %s)', async (supported) => {
 	vi.resetModules();
