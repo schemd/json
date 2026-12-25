@@ -1,6 +1,6 @@
 {
   "name": "@schemd/json",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Validate circuit diagrams with JSON Schema and convert between JSON and schemd source for structured outputs.",
   "homepage": "https://schemd.johnowolabiidogun.dev/packages/json",
   "repository": {

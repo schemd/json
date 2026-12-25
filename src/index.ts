@@ -496,7 +496,7 @@ export function validateSchemdJson(input: unknown): readonly SchemdJsonIssue[] {
 
 const fmtVal = (v: string | number): string => {
 	const s = String(v);
-	return s === '' || /\s/.test(s) ? `"${s}"` : s;
+	return s === '' || /[\s[\]]/.test(s) ? `"${s}"` : s;
 };
 
 const emitRelation = (rel: SchemdJsonRelation): string => {

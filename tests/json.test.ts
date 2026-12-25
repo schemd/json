@@ -267,6 +267,16 @@ describe('text that could change the lowered source', () => {
 			.toMatchObject({ ok: false, issues: [{ path: '/components/0/color' }] });
 	});
 
+	it('quotes bracket characters in option and connection label values', () => {
+		const doc = {
+			components: [resistor, { kind: 'resistor', id: 'R2', at: { x: 300, y: 100 } }],
+			connections: [{ from: 'R1.out', to: 'R2.in', label: 'V[out]' }]
+		};
+		const compiled = compileSchemdJson(doc);
+		expect(compiled.ok).toBe(true);
+		if (compiled.ok) expect(compiled.source).toContain('[label="V[out]"]');
+	});
+
 	it.each([['\\n', '\n'], ['\\r', '\r'], ['\\r\\n', '\r\n'], ['U+2028', '\u2028'], ['U+2029', '\u2029']])('rejects %s in every text field', (_name, end) => {
 		// The terminator goes last as well as inside: core trims colors before reading them.
 		for (const text of [`a${end}b`, `a${end}`]) {
