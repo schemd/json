@@ -1,6 +1,14 @@
 # Changelog
 
-## [0.1.1] - Unreleased
+## [Unreleased]
+
+Reject every line terminator (`\n`, `\r`, U+2028 and U+2029) in titles, labels, colors, option values and subcircuit parameters. Core ends a declaration at `\r`, so a carriage return in a color could add components that the document never declared.
+
+Accept a color only when it is exactly one color by the rules of core, so it can no longer carry options such as `#blue [orientation=down]`. Colors inside a subcircuit may still use `{{param}}` placeholders. The `defaultColor` and `defaultTitle` options follow the same rules as the fields they replace, and their issues have an empty `path`.
+
+Test against the newest core 1.x in CI as well as the locked 1.6.1.
+
+## [0.1.1] - 2026-12-13
 
 Preserve IEEE overrides on IEC sheets during JSON conversion. Reject unsupported sheet standards on core 1.6.x so validation, compilation and the exported schema agree.
 
