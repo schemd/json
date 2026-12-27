@@ -30,6 +30,28 @@ const result = compileSchemdJson({
 });
 ```
 
+## Directed references
+
+Use `annotations` on a document or inside a subcircuit when the installed
+core exposes `SCHEMATIC_LANGUAGE_DESCRIPTOR.annotation` (grammar revision 2).
+Older compilers still accept existing documents and report an issue at the
+annotation array's JSON pointer if you supply it.
+
+```json
+{
+  "components": [{ "kind": "resistor", "id": "R1", "at": { "x": 150, "y": 120 } }],
+  "annotations": [
+    { "quantity": "voltage", "from": "R1.in", "to": "R1.out", "style": "signs", "label": "V_R" },
+    { "quantity": "current", "from": "R1.out", "to": "R1.in", "pos": "mid" }
+  ]
+}
+```
+
+Voltage is positive at `from`. Current points toward `to` and must follow a
+unique direct connection when the terminals belong to different parts.
+Omit `label` to draw just the reference. `schemdToJson` expands subcircuits,
+resolves aliases and preserves the effective direction, placement and colour.
+
 ## API
 
 - `validateSchemdJson(input)` — returns JSON-pointer-addressed validation issues (`/components/0/options/type`, etc.).

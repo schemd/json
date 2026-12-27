@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+Support voltage and current references on documents and in subcircuits with
+annotation-capable core releases. Report unsupported annotations on older
+peers and preserve existing documents without a peer dependency change.
+
 ## [0.1.2] - 2026-12-25
 
 Reject every line terminator (`\n`, `\r`, U+2028 and U+2029) in titles, labels, colors, option values and subcircuit parameters. Core ends a declaration at `\r`, so a carriage return in a color could add components that the document never declared.
