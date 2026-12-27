@@ -1,10 +1,13 @@
 # Changelog
 
-## [Unreleased]
+## [0.2.0] - 2026-12-26
 
-Support voltage and current references on documents and in subcircuits with
-annotation-capable core releases. Report unsupported annotations on older
-peers and preserve existing documents without a peer dependency change.
+- Add `SchemdJsonAnnotation` and optional `annotations` arrays to documents and
+  subcircuits. With `@schemd/core` 1.10.0, voltage polarity, current direction,
+  placement and optional labels survive conversion between JSON and schemd.
+- Match the generated schema to the installed compiler. Older core versions
+  report unsupported annotations at the array's JSON pointer. Documents without
+  annotations keep working across the existing `^1.6.0` peer range.
 
 ## [0.1.2] - 2026-12-25
 

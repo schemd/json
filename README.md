@@ -32,8 +32,9 @@ const result = compileSchemdJson({
 
 ## Directed references
 
-Use `annotations` on a document or inside a subcircuit when the installed
-core exposes `SCHEMATIC_LANGUAGE_DESCRIPTOR.annotation` (grammar revision 2).
+Use `annotations` on a document or inside a subcircuit with `@schemd/json` 0.2.0
+and `@schemd/core` 1.10.0 or later. Core exposes this capability through
+`SCHEMATIC_LANGUAGE_DESCRIPTOR.annotation` (grammar revision 2).
 Older compilers still accept existing documents and report an issue at the
 annotation array's JSON pointer if you supply it.
 
