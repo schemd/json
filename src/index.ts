@@ -2,7 +2,7 @@
  * `@schemd/json` — strict JSON IR ↔ canonical `schemd` DSL bridge.
  *
  * Lets tool-calling and structured-output LLMs emit validated JSON objects
- * (`{ fence?, subcircuits?, components, connections }`) instead of memorizing
+ * (`{ fence?, subcircuits?, components, connections, annotations }`) instead of memorizing
  * bracket syntax, then lowers deterministically to `schemd` DSL and compiles
  * through `@schemd/core`.
  *
@@ -107,12 +107,47 @@ export interface SchemdJsonConnection {
 	readonly label?: string;
 }
 
+/** Ordered reference terminals. The first terminal is positive for voltage. */
+export type SchemdJsonAnnotation = {
+	readonly from: string;
+	readonly to: string;
+	readonly label?: string;
+	readonly color?: string;
+	readonly side?: 'auto' | 'top' | 'bottom' | 'left' | 'right';
+} & (
+	| { readonly quantity: 'voltage'; readonly style?: 'arrow' | 'signs'; readonly pos?: never }
+	| { readonly quantity: 'current'; readonly pos?: 'before' | 'mid' | 'after'; readonly style?: never }
+);
+
+// Describe the additive core capability locally so emitted declarations and
+// runtime imports still work against the 1.6 peer floor.
+const annotationSchema = (SCHEMATIC_LANGUAGE_DESCRIPTOR as {
+	readonly annotation?: {
+		readonly sides: readonly string[];
+		readonly styles: readonly string[];
+		readonly positions: readonly string[];
+		readonly prepositions: Readonly<Record<'voltage' | 'current', string>>;
+	};
+}).annotation;
+
+type ParsedAnnotation = {
+	readonly label: string;
+	readonly side: NonNullable<SchemdJsonAnnotation['side']>;
+	readonly from: { componentId: string; port: string };
+	readonly to: { componentId: string; port: string };
+	readonly color: SchematicComponent['color'];
+} & (
+	| { readonly quantity: 'voltage'; readonly style: NonNullable<SchemdJsonAnnotation['style']> }
+	| { readonly quantity: 'current'; readonly pos: NonNullable<SchemdJsonAnnotation['pos']> }
+);
+
 /** Reusable subcircuit block definition in JSON IR form. */
 export interface SchemdJsonSubcircuit {
 	readonly name: string;
 	readonly params?: Readonly<Record<string, string | null>>;
 	readonly components: readonly SchemdJsonComponent[];
 	readonly connections?: readonly SchemdJsonConnection[];
+	readonly annotations?: readonly SchemdJsonAnnotation[];
 	readonly expose?: Readonly<Record<string, string>>;
 }
 
@@ -122,6 +157,7 @@ export interface SchemdJsonDocument {
 	readonly subcircuits?: readonly SchemdJsonSubcircuit[];
 	readonly components: readonly SchemdJsonComponent[];
 	readonly connections?: readonly SchemdJsonConnection[];
+	readonly annotations?: readonly SchemdJsonAnnotation[];
 }
 
 /** One JSON-pointer-addressed validation issue. */
@@ -186,13 +222,14 @@ const COLOR_TEMPLATE_RE = /^(?:#?[A-Za-z0-9-]+|(?:rgb|hsl)a?\([^()[\]"]*\))$/i;
 const COLOR_MESSAGE = 'must be one color: #name, a hex color, rgb(...) or hsl(...).';
 const TITLE_MESSAGE = 'must be a non-empty single-line string up to 256 characters.';
 
-const DOC_KEYS = new Set(['fence', 'subcircuits', 'components', 'connections']);
+const DOC_KEYS = new Set(['fence', 'subcircuits', 'components', 'connections', 'annotations']);
 const FENCE_KEYS = new Set(['title', 'bounds', 'labels', 'standard']);
 const BOUNDS_KEYS = new Set(['width', 'height']);
-const SUB_KEYS = new Set(['name', 'params', 'components', 'connections', 'expose']);
+const SUB_KEYS = new Set(['name', 'params', 'components', 'connections', 'annotations', 'expose']);
 const COMP_KEYS = new Set(['kind', 'id', 'label', 'at', 'placement', 'color', 'options']);
 const POINT_KEYS = new Set(['x', 'y']);
 const REL_KEYS = new Set(['kind', 'ref', 'port', 'gap', 'at']);
+const ANNO_KEYS = new Set(['quantity', 'from', 'to', 'color', 'label', 'side', 'style', 'pos']);
 const CONN_KEYS = new Set(['from', 'to', 'color', 'curve', 'dashed', 'signal', 'relation', 'markerStart', 'markerEnd', 'net', 'width', 'trunk', 'label']);
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -338,12 +375,7 @@ function validateComponent(raw: unknown, path: string, subcircuitNames: Readonly
 	}
 }
 
-function validateConnection(raw: unknown, path: string, inSubcircuit: boolean, issues: SchemdJsonIssue[]): void {
-	if (!isRecord(raw)) {
-		issues.push({ path, message: 'Connection must be an object.' });
-		return;
-	}
-	rejectUnknownKeys(raw, CONN_KEYS, path, issues);
+function validateReference(raw: Record<string, unknown>, path: string, inSubcircuit: boolean, issues: SchemdJsonIssue[]): void {
 	if (typeof raw.from !== 'string' || !ENDPOINT_RE.test(raw.from)) {
 		issues.push({ path: `${path}/from`, message: 'from must be of the form ID.port.' });
 	}
@@ -353,6 +385,52 @@ function validateConnection(raw: unknown, path: string, inSubcircuit: boolean, i
 	if (raw.color !== undefined && !isColor(raw.color, inSubcircuit)) {
 		issues.push({ path: `${path}/color`, message: `color ${COLOR_MESSAGE}` });
 	}
+	if (raw.label !== undefined && (!isQuotable(raw.label) || raw.label.length < 1 || raw.label.length > 256)) {
+		issues.push({ path: `${path}/label`, message: 'label must be a 1..256 char single-line string without quotes.' });
+	}
+}
+
+function validateAnnotations(value: unknown, path: string, inSubcircuit: boolean, issues: SchemdJsonIssue[]): void {
+	if (value === undefined) return;
+	if (!annotationSchema) {
+		issues.push({ path, message: 'Annotations require @schemd/core with directed annotation support (grammar v2).' });
+		return;
+	}
+	if (!Array.isArray(value)) {
+		issues.push({ path, message: 'annotations must be an array.' });
+		return;
+	}
+	for (let i = 0; i < value.length; i++) {
+		const a: unknown = value[i];
+		const p = `${path}/${i}`;
+		if (!isRecord(a)) {
+			issues.push({ path: p, message: 'Annotation must be an object.' });
+			continue;
+		}
+		rejectUnknownKeys(a, ANNO_KEYS, p, issues);
+		validateReference(a, p, inSubcircuit, issues);
+		if (a.quantity !== 'voltage' && a.quantity !== 'current') {
+			issues.push({ path: p + '/quantity', message: 'Expected voltage or current.' });
+		}
+		if (a.side !== undefined && !includes(annotationSchema.sides, a.side)) {
+			issues.push({ path: p + '/side', message: 'Invalid annotation side.' });
+		}
+		if (a.style !== undefined && (a.quantity !== 'voltage' || !includes(annotationSchema.styles, a.style))) {
+			issues.push({ path: p + '/style', message: 'Only voltage accepts a style (arrow or signs).' });
+		}
+		if (a.pos !== undefined && (a.quantity !== 'current' || !includes(annotationSchema.positions, a.pos))) {
+			issues.push({ path: p + '/pos', message: 'Only current accepts a position (before, mid or after).' });
+		}
+	}
+}
+
+function validateConnection(raw: unknown, path: string, inSubcircuit: boolean, issues: SchemdJsonIssue[]): void {
+	if (!isRecord(raw)) {
+		issues.push({ path, message: 'Connection must be an object.' });
+		return;
+	}
+	rejectUnknownKeys(raw, CONN_KEYS, path, issues);
+	validateReference(raw, path, inSubcircuit, issues);
 	if (raw.curve !== undefined && !includes(SCHEMATIC_CURVE_KINDS, raw.curve)) {
 		issues.push({ path: `${path}/curve`, message: `curve must be one of: ${SCHEMATIC_CURVE_KINDS.join(', ')}.` });
 	}
@@ -379,9 +457,6 @@ function validateConnection(raw: unknown, path: string, inSubcircuit: boolean, i
 	}
 	if (raw.trunk !== undefined && typeof raw.trunk !== 'boolean') {
 		issues.push({ path: `${path}/trunk`, message: 'trunk must be a boolean.' });
-	}
-	if (raw.label !== undefined && (!isQuotable(raw.label) || raw.label.length < 1 || raw.label.length > 256)) {
-		issues.push({ path: `${path}/label`, message: 'label must be a 1..256 char single-line string without quotes.' });
 	}
 }
 
@@ -469,6 +544,7 @@ export function validateSchemdJson(input: unknown): readonly SchemdJsonIssue[] {
 					if (!Array.isArray(sub.connections)) issues.push({ path: `${p}/connections`, message: 'connections must be an array.' });
 					else for (let j = 0; j < sub.connections.length; j += 1) validateConnection(sub.connections[j], `${p}/connections/${j}`, true, issues);
 				}
+				validateAnnotations(sub.annotations, p + '/annotations', true, issues);
 				if (sub.expose !== undefined) {
 					if (!isRecord(sub.expose)) issues.push({ path: `${p}/expose`, message: 'expose must be an object.' });
 					else {
@@ -487,6 +563,7 @@ export function validateSchemdJson(input: unknown): readonly SchemdJsonIssue[] {
 	} else {
 		for (let i = 0; i < input.components.length; i += 1) validateComponent(input.components[i], `/components/${i}`, subcircuitNames, false, issues);
 	}
+	validateAnnotations(input.annotations, '/annotations', false, issues);
 	if (input.connections !== undefined) {
 		if (!Array.isArray(input.connections)) issues.push({ path: '/connections', message: 'connections must be an array.' });
 		else for (let i = 0; i < input.connections.length; i += 1) validateConnection(input.connections[i], `/connections/${i}`, false, issues);
@@ -526,6 +603,16 @@ const emitComponent = (c: SchemdJsonComponent, subNames: ReadonlySet<string>, de
 
 const DASHED_RELATIONS = new Set<UmlRelationKind>(['dependency', 'realization', 'return', 'include', 'extend']);
 
+const emitAnnotation = (a: SchemdJsonAnnotation, defaultColor: string): string => {
+	const opts = [];
+	if (a.side) opts.push('side=' + a.side);
+	if (a.style) opts.push('style=' + a.style);
+	if (a.pos) opts.push('pos=' + a.pos);
+	const label = a.label === undefined ? '' : ` "${a.label}"`;
+	const prep = annotationSchema!.prepositions[a.quantity];
+	return `${a.quantity}${label} ${prep} ${a.from} -> ${a.to} ${a.color ?? defaultColor}${opts.length ? ` [${opts.join(' ')}]` : ''}`;
+};
+
 const emitConnection = (cn: SchemdJsonConnection, defaultColor: string): string => {
 	const tokens: string[] = [];
 	if (cn.curve !== undefined && cn.curve !== 'line') tokens.push(cn.curve);
@@ -564,6 +651,7 @@ export function jsonToSchemd(input: unknown, options: JsonToSchemdOptions = {}):
 		const body = [
 			...sub.components.map((c) => `  ${emitComponent(c, subNames, defaultColor)}`),
 			...(sub.connections ?? []).map((cn) => `  ${emitConnection(cn, defaultColor)}`),
+			...(sub.annotations ?? []).map((a) => `  ${emitAnnotation(a, defaultColor)}`),
 			...Object.entries(sub.expose ?? {}).map(([k, v]) => `  expose ${k} = ${v}`)
 		];
 		blocks.push([header, ...body, '}'].join('\n'));
@@ -573,6 +661,8 @@ export function jsonToSchemd(input: unknown, options: JsonToSchemdOptions = {}):
 	if (doc.connections !== undefined && doc.connections.length > 0) {
 		blocks.push(doc.connections.map((cn) => emitConnection(cn, defaultColor)).join('\n'));
 	}
+
+	if (doc.annotations?.length) blocks.push(doc.annotations.map((a) => emitAnnotation(a, defaultColor)).join('\n'));
 
 	const fence: SchematicFence & { readonly standard?: SchemdJsonStandard } = {
 		bounds: doc.fence?.bounds ?? 'auto',
@@ -611,6 +701,14 @@ export function schemdToJson(
 	// Older formatters discard explicit IEEE overrides before the IR can preserve them.
 	if (fence.standard !== undefined && !SUPPORTS_STANDARD) throw new TypeError(STANDARD_REQUIRES_CORE);
 	const doc = parseSchematic(source, fence);
+	const annotations = (doc as { readonly annotations?: readonly ParsedAnnotation[] }).annotations?.map((a): SchemdJsonAnnotation => ({
+		from: `${a.from.componentId}.${a.from.port}`,
+		to: `${a.to.componentId}.${a.to.port}`,
+		color: formatSchematicColor(a.color),
+		...(a.label && { label: a.label }),
+		side: a.side,
+		...(a.quantity === 'voltage' ? { quantity: a.quantity, style: a.style } : { quantity: a.quantity, pos: a.pos })
+	}));
 	const components: SchemdJsonComponent[] = doc.components.map((c) => {
 		const opts = parseFormattedOptions(c, fence.standard);
 		return {
@@ -645,7 +743,8 @@ export function schemdToJson(
 			...(fence.standard === undefined ? {} : { standard: fence.standard })
 		},
 		components,
-		...(connections.length === 0 ? {} : { connections })
+		...(connections.length === 0 ? {} : { connections }),
+		...(annotations && { annotations })
 	};
 }
 
